@@ -1,0 +1,39 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+
+# Node / Web
+web/node_modules/
+web/dist/
+.vite/
+
+# Flutter / Dart / Android
+mobile/.dart_tool/
+mobile/.packages
+mobile/build/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/app/debug/
+mobile/android/app/profile/
+mobile/android/app/release/
+*.keystore
+*.jks
+
+# Backups & logs
+backups/
+*.dump
+*.sql.gz
+*.log
+.DS_Store
+Thumbs.db
