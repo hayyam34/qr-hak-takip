@@ -431,7 +431,7 @@ export default function App() {
     try {
       await callApi('/api/v1/merchants', {
         method: 'POST',
-        body: { name: newMerchantName.trim(), device_id: deviceId, device_label: 'Web Tarayıcı' },
+        body: { name: newMerchantName.trim() },
       });
       setNewMerchantName('');
       await loadMe();

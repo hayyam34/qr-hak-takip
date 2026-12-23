@@ -20,6 +20,7 @@ class _MerchantLoadScreenState extends State<MerchantLoadScreen> {
   String? _message;
   bool _isError = false;
   bool _busy = false;
+  bool _loadingProducts = false;
 
   @override
   void initState() {
@@ -38,12 +39,20 @@ class _MerchantLoadScreenState extends State<MerchantLoadScreen> {
   Future<void> _loadProducts() async {
     final mid = widget.appState.activeMerchantId;
     if (mid == null) return;
+    setState(() => _loadingProducts = true);
     try {
       final list = await widget.appState.api.request('/api/v1/merchants/$mid/products') as List<dynamic>;
       if (!mounted) return;
       setState(() {
         _products = list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-        if (_products.isNotEmpty) _selectedProductId ??= _products.first['id'] as String;
+        if (_products.isNotEmpty) {
+          if (_selectedProductId == null ||
+              !_products.any((p) => p['id'] == _selectedProductId)) {
+            _selectedProductId = _products.first['id'] as String;
+          }
+        } else {
+          _selectedProductId = null;
+        }
       });
     } catch (e) {
       if (mounted) {
@@ -52,6 +61,8 @@ class _MerchantLoadScreenState extends State<MerchantLoadScreen> {
           _isError = true;
         });
       }
+    } finally {
+      if (mounted) setState(() => _loadingProducts = false);
     }
   }
 
@@ -102,7 +113,26 @@ class _MerchantLoadScreenState extends State<MerchantLoadScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('Müşteriye Hak Tanımla', style: Theme.of(context).textTheme.titleMedium),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text('Müşteriye Hak Tanımla', style: Theme.of(context).textTheme.titleMedium),
+                    ),
+                    IconButton(
+                      tooltip: 'Ürünleri Yenile',
+                      icon: const Icon(Icons.refresh),
+                      onPressed: _loadingProducts ? null : _loadProducts,
+                    ),
+                  ],
+                ),
+                if (!_loadingProducts && _products.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Text(
+                      'Henüz ürün yok. Önce Ürünler sekmesinden ürün ekleyin.',
+                      style: TextStyle(color: scheme.error),
+                    ),
+                  ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: _emailCtrl,

@@ -74,4 +74,49 @@ void main() {
     expect(find.text('Üye Ol'), findsOneWidget);
     expect(find.text('Doğrula'), findsOneWidget);
   });
+
+  testWidgets('HomeScreen opens in Dükkan mode for OWNER with 5 tabs and switches to Müşteri',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final appState = AppState(
+      audioService: FeedbackAudioService(
+        assetRunner: _FakeAssetRunner(),
+        ttsRunner: _FakeTtsRunner(),
+      ),
+    );
+    appState.seedSessionForTest(
+      token: 'test-token',
+      user: {
+        'id': 'u-1',
+        'email': 'owner@example.com',
+        'full_name': 'Patron',
+        'email_verified': true,
+      },
+      memberships: [
+        {
+          'merchant_id': 'm-1',
+          'merchant_name': 'Bira Adam',
+          'merchant_slug': 'bira-adam',
+          'role': 'OWNER',
+          'status': 'ACTIVE',
+        }
+      ],
+    );
+
+    await tester.pumpWidget(QrHakTakipApp(appState: appState));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Bira Adam'), findsOneWidget);
+    expect(find.text('QR Üret'), findsOneWidget);
+    expect(find.text('Yükle'), findsOneWidget);
+    expect(find.text('Ürünler'), findsOneWidget);
+    expect(find.text('Yetkiler'), findsOneWidget);
+    expect(find.text('Günlük'), findsOneWidget);
+
+    await tester.tap(find.text('Müşteri'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Haklarım'), findsOneWidget);
+    expect(find.text('QR Oku'), findsOneWidget);
+  });
 }

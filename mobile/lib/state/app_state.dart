@@ -142,4 +142,19 @@ class AppState extends ChangeNotifier {
     await AppConfig.saveToken(null);
     notifyListeners();
   }
+
+  @visibleForTesting
+  void seedSessionForTest({
+    required String token,
+    required Map<String, dynamic> user,
+    List<Map<String, dynamic>> memberships = const [],
+  }) {
+    _token = token;
+    _user = user;
+    _memberships = List<Map<String, dynamic>>.from(memberships);
+    _activeMerchantId =
+        _memberships.isNotEmpty ? _memberships.first['merchant_id'] as String : null;
+    _initialized = true;
+    notifyListeners();
+  }
 }
