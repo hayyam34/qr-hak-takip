@@ -38,15 +38,16 @@ SVG_CONTENT = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" w
 """
 
 
-def render_logo(size: int) -> Image.Image:
+def render_logo(size: int, *, rounded: bool = True) -> Image.Image:
     # Render at 4x for crisp antialiasing then downsample with LANCZOS
     s = size * 4
-    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    img = Image.new("RGBA", (s, s), BG if not rounded else (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    pad = 0
-    radius = int(s * 0.22)
-    draw.rounded_rectangle([pad, pad, s - 1, s - 1], radius=radius, fill=BG)
+    if rounded:
+        pad = 0
+        radius = int(s * 0.22)
+        draw.rounded_rectangle([pad, pad, s - 1, s - 1], radius=radius, fill=BG)
 
     # Steam lines (simplified smooth polylines)
     sw = max(4, int(s * 0.044))
@@ -128,6 +129,29 @@ def main() -> None:
         target = ANDROID_RES / folder
         target.mkdir(parents=True, exist_ok=True)
         render_logo(px).save(target / "ic_launcher.png", "PNG")
+
+    # iOS AppIcon.appiconset — MUST be opaque RGB PNG (no alpha channel) for Apple validation
+    ios_iconset = ROOT / "mobile" / "ios" / "Runner" / "Assets.xcassets" / "AppIcon.appiconset"
+    if ios_iconset.exists():
+        ios_icons = {
+            "Icon-App-20x20@1x.png": 20,
+            "Icon-App-20x20@2x.png": 40,
+            "Icon-App-20x20@3x.png": 60,
+            "Icon-App-29x29@1x.png": 29,
+            "Icon-App-29x29@2x.png": 58,
+            "Icon-App-29x29@3x.png": 87,
+            "Icon-App-40x40@1x.png": 40,
+            "Icon-App-40x40@2x.png": 80,
+            "Icon-App-40x40@3x.png": 120,
+            "Icon-App-60x60@2x.png": 120,
+            "Icon-App-60x60@3x.png": 180,
+            "Icon-App-76x76@1x.png": 76,
+            "Icon-App-76x76@2x.png": 152,
+            "Icon-App-83.5x83.5@2x.png": 167,
+            "Icon-App-1024x1024@1x.png": 1024,
+        }
+        for filename, px in ios_icons.items():
+            render_logo(px, rounded=False).convert("RGB").save(ios_iconset / filename, "PNG")
 
     print("Cafe logo assets generated successfully.")
 

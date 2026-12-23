@@ -35,6 +35,7 @@ backups/
 dist/
 *.apk
 *.aab
+*.ipa
 *.dump
 *.sql.gz
 *.log
