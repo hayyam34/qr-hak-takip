@@ -128,14 +128,31 @@ export interface QrInspect {
   status: string;
 }
 
+export interface CustomerProductSpendingItem {
+  merchant_name: string;
+  product_name: string;
+  unit: string;
+  loaded_qty: number;
+  loaded_kurus: number;
+  redeemed_qty: number;
+  redeemed_kurus: number;
+  refunded_qty: number;
+  refunded_kurus: number;
+  net_spent_kurus: number;
+}
+
 export interface CustomerSummary {
+  start_date?: string | null;
+  end_date?: string | null;
   total_loaded_qty: number;
+  total_loaded_kurus: number;
   total_redeemed_qty: number;
   total_refunded_qty: number;
   total_redeemed_kurus: number;
   total_refunded_kurus: number;
   net_spent_kurus: number;
   balances: EntitlementItem[];
+  spending_by_item: CustomerProductSpendingItem[];
   history: LedgerEntry[];
 }
 
@@ -148,5 +165,58 @@ export interface DailyAudit {
   total_loaded_qty: number;
   total_redeemed_qty: number;
   total_refunded_qty: number;
+  entries: LedgerEntry[];
+}
+
+export interface MerchantCustomerBalanceMini {
+  product_name: string;
+  unit: string;
+  balance_qty: number;
+  unit_price_kurus: number;
+}
+
+export interface MerchantCustomerSummary {
+  customer_user_id: string;
+  customer_name: string;
+  customer_email: string;
+  loaded_qty: number;
+  loaded_kurus: number;
+  redeemed_qty: number;
+  redeemed_kurus: number;
+  refunded_qty: number;
+  refunded_kurus: number;
+  net_redeemed_kurus: number;
+  remaining_balances: MerchantCustomerBalanceMini[];
+}
+
+export interface MerchantActorSummary {
+  actor_user_id: string;
+  actor_name: string;
+  actor_role: string;
+  total_actions: number;
+  load_count: number;
+  redeem_count: number;
+  refund_count: number;
+  total_loaded_kurus: number;
+  total_redeemed_kurus: number;
+}
+
+export interface MerchantReport {
+  merchant_id: string;
+  merchant_name: string;
+  start_date: string;
+  end_date: string;
+  tz_offset_minutes: number;
+  total_entries: number;
+  total_loaded_qty: number;
+  total_redeemed_qty: number;
+  total_refunded_qty: number;
+  total_loaded_kurus: number;
+  total_redeemed_kurus: number;
+  total_refunded_kurus: number;
+  net_redeemed_kurus: number;
+  customer_earnings: MerchantCustomerSummary[];
+  actor_summary: MerchantActorSummary[];
+  remaining_entitlements: EntitlementItem[];
   entries: LedgerEntry[];
 }

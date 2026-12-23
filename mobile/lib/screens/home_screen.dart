@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
+import 'customer_history_screen.dart';
 import 'customer_qr_scan_screen.dart';
 import 'customer_wallet_screen.dart';
 import 'merchant_audit_screen.dart';
@@ -251,6 +252,7 @@ class _HomeScreenState extends State<HomeScreen> {
       final pages = <Widget>[
         CustomerWalletScreen(appState: widget.appState),
         CustomerQrScanScreen(appState: widget.appState),
+        CustomerHistoryScreen(appState: widget.appState),
       ];
       final safeIdx = _customerIndex >= pages.length ? 0 : _customerIndex;
       body = pages[safeIdx];
@@ -265,6 +267,10 @@ class _HomeScreenState extends State<HomeScreen> {
           NavigationDestination(
             icon: Icon(Icons.qr_code_scanner),
             label: 'QR Oku',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.history),
+            label: 'Geçmiş',
           ),
         ],
       );
@@ -319,8 +325,8 @@ class _HomeScreenState extends State<HomeScreen> {
           appState: widget.appState,
         ));
         destinations.add(const NavigationDestination(
-          icon: Icon(Icons.receipt_long_outlined),
-          label: 'Günlük',
+          icon: Icon(Icons.history),
+          label: 'Geçmiş',
         ));
       }
 
@@ -341,7 +347,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(titleText),
+        title: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset('assets/images/cafe_logo.png', width: 28, height: 28),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(titleText, overflow: TextOverflow.ellipsis),
+            ),
+          ],
+        ),
         actions: [
           if (isMerchantMode) ...[
             IconButton(

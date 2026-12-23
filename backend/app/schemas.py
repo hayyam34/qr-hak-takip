@@ -262,14 +262,43 @@ class RefundRequest(BaseModel):
 
 
 # --- Reports ---
+class ReportEmailRequest(BaseModel):
+    start_date: str | None = None
+    end_date: str | None = None
+    tz_offset_minutes: int | None = Field(default=None, ge=-720, le=840)
+
+
+class ReportEmailResponse(BaseModel):
+    sent: bool
+    recipient: EmailStr
+    message: str
+
+
+class CustomerProductSpendingItem(BaseModel):
+    merchant_name: str
+    product_name: str
+    unit: str
+    loaded_qty: int
+    loaded_kurus: int
+    redeemed_qty: int
+    redeemed_kurus: int
+    refunded_qty: int
+    refunded_kurus: int
+    net_spent_kurus: int
+
+
 class CustomerSummaryResponse(BaseModel):
+    start_date: str | None = None
+    end_date: str | None = None
     total_loaded_qty: int
+    total_loaded_kurus: int = 0
     total_redeemed_qty: int
     total_refunded_qty: int
     total_redeemed_kurus: int
     total_refunded_kurus: int
     net_spent_kurus: int
     balances: list[EntitlementItem]
+    spending_by_item: list[CustomerProductSpendingItem] = []
     history: list[LedgerEntryResponse]
 
 
@@ -282,6 +311,59 @@ class DailyAuditResponse(BaseModel):
     total_loaded_qty: int
     total_redeemed_qty: int
     total_refunded_qty: int
+    entries: list[LedgerEntryResponse]
+
+
+class MerchantCustomerBalanceMini(BaseModel):
+    product_name: str
+    unit: str
+    balance_qty: int
+    unit_price_kurus: int
+
+
+class MerchantCustomerSummary(BaseModel):
+    customer_user_id: uuid.UUID
+    customer_name: str
+    customer_email: EmailStr
+    loaded_qty: int
+    loaded_kurus: int
+    redeemed_qty: int
+    redeemed_kurus: int
+    refunded_qty: int
+    refunded_kurus: int
+    net_redeemed_kurus: int
+    remaining_balances: list[MerchantCustomerBalanceMini] = []
+
+
+class MerchantActorSummary(BaseModel):
+    actor_user_id: uuid.UUID
+    actor_name: str
+    actor_role: str
+    total_actions: int
+    load_count: int
+    redeem_count: int
+    refund_count: int
+    total_loaded_kurus: int
+    total_redeemed_kurus: int
+
+
+class MerchantReportResponse(BaseModel):
+    merchant_id: uuid.UUID
+    merchant_name: str
+    start_date: str
+    end_date: str
+    tz_offset_minutes: int
+    total_entries: int
+    total_loaded_qty: int
+    total_redeemed_qty: int
+    total_refunded_qty: int
+    total_loaded_kurus: int
+    total_redeemed_kurus: int
+    total_refunded_kurus: int
+    net_redeemed_kurus: int
+    customer_earnings: list[MerchantCustomerSummary]
+    actor_summary: list[MerchantActorSummary]
+    remaining_entitlements: list[EntitlementItem]
     entries: list[LedgerEntryResponse]
 
 

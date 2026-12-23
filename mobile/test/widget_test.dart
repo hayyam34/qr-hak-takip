@@ -111,12 +111,16 @@ void main() {
     expect(find.text('Yükle'), findsOneWidget);
     expect(find.text('Ürünler'), findsOneWidget);
     expect(find.text('Yetkiler'), findsOneWidget);
-    expect(find.text('Günlük'), findsOneWidget);
+    expect(find.text('Geçmiş'), findsOneWidget);
 
     await tester.tap(find.text('Müşteri'));
     await tester.pumpAndSettle();
 
     expect(find.text('Haklarım'), findsOneWidget);
     expect(find.text('QR Oku'), findsOneWidget);
+    expect(find.text('Geçmiş'), findsOneWidget);
+    // Main wallet screen shows only current rights, NOT Loaded/Used summary cards
+    expect(find.text('Yüklenen'), findsNothing);
+    expect(find.text('Kullanılan'), findsNothing);
   });
 }

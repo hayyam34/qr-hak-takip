@@ -560,3 +560,101 @@ def test_production_secret_validation():
         qr_signing_secret="b" * 40,
     )
     good.validate_production_secrets()
+
+
+def test_date_range_reports_and_email_export(client):
+    owner_tok, owner = _register_verify_login(client, "rpt_owner@example.com", "Kafe Sahibi")
+    staff_tok, staff = _register_verify_login(client, "rpt_staff@example.com", "Barista Ali")
+    cust_tok, cust = _register_verify_login(client, "rpt_cust@example.com", "Müşteri Ayşe")
+
+    mid = client.post("/api/v1/merchants", json={"name": "Moda Kafe"}, headers=_auth_headers(owner_tok)).json()["id"]
+    pid = client.post(
+        f"/api/v1/merchants/{mid}/products",
+        json={"name": "Latte", "unit": "fincan", "unit_price_kurus": 10000},
+        headers=_auth_headers(owner_tok),
+    ).json()["id"]
+    client.post(
+        f"/api/v1/merchants/{mid}/members",
+        json={"email": staff["email"], "role": "REDEEM_ONLY", "status": "ACTIVE"},
+        headers=_auth_headers(owner_tok),
+    )
+
+    client.post(
+        f"/api/v1/merchants/{mid}/entitlements/load",
+        json={"customer_email": cust["email"], "product_id": pid, "quantity": 5},
+        headers=_auth_headers(owner_tok, idempotency_key="rpt-load-1"),
+    )
+    qr = client.post(
+        f"/api/v1/merchants/{mid}/redeem-intents",
+        json={"customer_user_id": cust["id"], "product_id": pid, "quantity": 2},
+        headers=_auth_headers(staff_tok),
+    ).json()["qr_token"]
+    client.post("/api/v1/qr/confirm", json={"qr_token": qr}, headers=_auth_headers(cust_tok))
+
+    today_tr = (datetime.now(timezone.utc) + timedelta(hours=3)).date().isoformat()
+    cust_sum = client.get(
+        f"/api/v1/reports/customer/summary?start_date={today_tr}&end_date={today_tr}&tz_offset_minutes=180",
+        headers=_auth_headers(cust_tok),
+    )
+    assert cust_sum.status_code == 200
+    cs = cust_sum.json()
+    assert cs["total_loaded_kurus"] == 50000
+    assert cs["total_redeemed_kurus"] == 20000
+    assert len(cs["spending_by_item"]) == 1
+    assert cs["spending_by_item"][0]["product_name"] == "Latte"
+
+    # Empty historical range still keeps current balance intact
+    empty_sum = client.get(
+        "/api/v1/reports/customer/summary?start_date=2020-01-01&end_date=2020-01-02",
+        headers=_auth_headers(cust_tok),
+    )
+    assert empty_sum.status_code == 200
+    assert empty_sum.json()["total_redeemed_kurus"] == 0
+    assert empty_sum.json()["balances"][0]["balance_qty"] == 3
+
+    # Customer report email
+    email_service.clear()
+    c_mail = client.post(
+        "/api/v1/reports/customer/email",
+        json={"start_date": today_tr, "end_date": today_tr, "tz_offset_minutes": 180},
+        headers=_auth_headers(cust_tok),
+    )
+    assert c_mail.status_code == 200
+    assert len(email_service.sent_messages) == 1
+    assert "Latte" in email_service.sent_messages[0].body
+    assert "200,00 TL" in email_service.sent_messages[0].body
+
+    # Merchant overview report
+    m_rpt = client.get(
+        f"/api/v1/merchants/{mid}/reports/overview?start_date={today_tr}&end_date={today_tr}&tz_offset_minutes=180",
+        headers=_auth_headers(owner_tok),
+    )
+    assert m_rpt.status_code == 200
+    mr = m_rpt.json()
+    assert mr["total_loaded_kurus"] == 50000
+    assert mr["total_redeemed_kurus"] == 20000
+    assert len(mr["customer_earnings"]) == 1
+    assert mr["customer_earnings"][0]["customer_email"] == cust["email"]
+    assert mr["customer_earnings"][0]["remaining_balances"][0]["balance_qty"] == 3
+    assert len(mr["actor_summary"]) == 2
+    assert len(mr["remaining_entitlements"]) == 1
+
+    # REDEEM_ONLY denied merchant report email
+    assert client.post(
+        f"/api/v1/merchants/{mid}/reports/email",
+        json={"start_date": today_tr, "end_date": today_tr},
+        headers=_auth_headers(staff_tok),
+    ).status_code == 403
+
+    # OWNER gets merchant report email
+    email_service.clear()
+    m_mail = client.post(
+        f"/api/v1/merchants/{mid}/reports/email",
+        json={"start_date": today_tr, "end_date": today_tr, "tz_offset_minutes": 180},
+        headers=_auth_headers(owner_tok),
+    )
+    assert m_mail.status_code == 200
+    assert len(email_service.sent_messages) == 1
+    assert owner["email"] == email_service.sent_messages[0].to
+    assert "Müşteri Ayşe" in email_service.sent_messages[0].body
+    assert "Barista Ali" in email_service.sent_messages[0].body

@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import {
   CheckCircle2,
   LogOut,
+  Mail,
   Monitor,
   Moon,
   PlusCircle,
@@ -30,10 +31,10 @@ import {
 import type {
   CustomerLookupItem,
   CustomerSummary,
-  DailyAudit,
   LedgerEntry,
   Member,
   Membership,
+  MerchantReport,
   Product,
   QrInspect,
   RedeemIntent,
@@ -50,6 +51,15 @@ function todayIsoLocal(): string {
   return `${y}-${m}-${d}`;
 }
 
+function daysAgoIsoLocal(daysAgo: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - daysAgo);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 export default function App() {
   const [themePref, setThemePref] = useState<ThemePref>(() => getSavedTheme());
   const [apiUrl, setApiUrl] = useState<string>('');
@@ -64,7 +74,9 @@ export default function App() {
   const [activeMerchantId, setActiveMerchantId] = useState<string>('');
 
   const [mode, setMode] = useState<'customer' | 'merchant'>('customer');
+  const [customerTab, setCustomerTab] = useState<'rights' | 'history'>('rights');
   const [merchantTab, setMerchantTab] = useState<'qr' | 'load' | 'products' | 'staff' | 'audit'>('qr');
+  const [merchantReportView, setMerchantReportView] = useState<'earnings' | 'balances' | 'entries'>('earnings');
   const [authTab, setAuthTab] = useState<'login' | 'register' | 'verify'>('login');
 
   const [notice, setNotice] = useState<{ kind: 'error' | 'success' | 'warning'; text: string } | null>(null);
@@ -78,6 +90,8 @@ export default function App() {
 
   // Customer data
   const [summary, setSummary] = useState<CustomerSummary | null>(null);
+  const [custStartDate, setCustStartDate] = useState<string>(daysAgoIsoLocal(29));
+  const [custEndDate, setCustEndDate] = useState<string>(todayIsoLocal());
   const [qrInput, setQrInput] = useState('');
   const [inspectedQr, setInspectedQr] = useState<QrInspect | null>(null);
 
@@ -86,8 +100,9 @@ export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [customers, setCustomers] = useState<CustomerLookupItem[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
-  const [audit, setAudit] = useState<DailyAudit | null>(null);
-  const [auditDate, setAuditDate] = useState<string>(todayIsoLocal());
+  const [merchantReport, setMerchantReport] = useState<MerchantReport | null>(null);
+  const [auditStartDate, setAuditStartDate] = useState<string>(daysAgoIsoLocal(29));
+  const [auditEndDate, setAuditEndDate] = useState<string>(todayIsoLocal());
 
   // Merchant forms
   const [prodName, setProdName] = useState('');
@@ -176,12 +191,14 @@ export default function App() {
   const loadCustomerSummary = useCallback(async () => {
     if (!token || !apiUrl) return;
     try {
-      const data = await callApi<CustomerSummary>('/api/v1/reports/customer/summary');
+      const tzOffset = -new Date().getTimezoneOffset();
+      const qs = `start_date=${encodeURIComponent(custStartDate)}&end_date=${encodeURIComponent(custEndDate)}&tz_offset_minutes=${tzOffset}`;
+      const data = await callApi<CustomerSummary>(`/api/v1/reports/customer/summary?${qs}`);
       setSummary(data);
     } catch (err) {
       setNotice({ kind: 'error', text: (err as Error).message });
     }
-  }, [token, apiUrl, callApi]);
+  }, [token, apiUrl, custStartDate, custEndDate, callApi]);
 
   const loadMerchantData = useCallback(async () => {
     if (!token || !apiUrl || !activeMerchantId || !activeMembership) return;
@@ -198,19 +215,18 @@ export default function App() {
       }
       if (activeMembership.role === 'OWNER' || activeMembership.role === 'FULL_STAFF') {
         const tzOffset = -new Date().getTimezoneOffset();
-        const [memList, dailyData] = await Promise.all([
+        const qs = `start_date=${encodeURIComponent(auditStartDate)}&end_date=${encodeURIComponent(auditEndDate)}&tz_offset_minutes=${tzOffset}`;
+        const [memList, rptData] = await Promise.all([
           callApi<Member[]>(`/api/v1/merchants/${activeMerchantId}/members`),
-          callApi<DailyAudit>(
-            `/api/v1/merchants/${activeMerchantId}/reports/daily?date=${encodeURIComponent(auditDate)}&tz_offset_minutes=${tzOffset}`,
-          ),
+          callApi<MerchantReport>(`/api/v1/merchants/${activeMerchantId}/reports/overview?${qs}`),
         ]);
         setMembers(memList);
-        setAudit(dailyData);
+        setMerchantReport(rptData);
       }
     } catch (err) {
       setNotice({ kind: 'error', text: (err as Error).message });
     }
-  }, [token, apiUrl, activeMerchantId, activeMembership, auditDate, callApi]);
+  }, [token, apiUrl, activeMerchantId, activeMembership, auditStartDate, auditEndDate, callApi]);
 
   useEffect(() => {
     loadMe();
@@ -579,13 +595,52 @@ export default function App() {
     }
   }
 
+  async function handleSendCustomerReportEmail() {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const tzOffset = -new Date().getTimezoneOffset();
+      const res = await callApi<{ message: string }>('/api/v1/reports/customer/email', {
+        method: 'POST',
+        body: { start_date: custStartDate, end_date: custEndDate, tz_offset_minutes: tzOffset },
+      });
+      setNotice({ kind: 'success', text: res.message });
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSendMerchantReportEmail() {
+    if (!activeMerchantId) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const tzOffset = -new Date().getTimezoneOffset();
+      const res = await callApi<{ message: string }>(`/api/v1/merchants/${activeMerchantId}/reports/email`, {
+        method: 'POST',
+        body: { start_date: auditStartDate, end_date: auditEndDate, tz_offset_minutes: tzOffset },
+      });
+      setNotice({ kind: 'success', text: res.message });
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-badge">
-            <QrCode size={20} />
-          </span>
+          <img
+            src="./favicon.svg"
+            alt="QR Hak Takip Logo"
+            width={36}
+            height={36}
+            style={{ borderRadius: 10 }}
+          />
           <span>QR Hak Takip</span>
         </div>
 
@@ -754,122 +809,218 @@ export default function App() {
 
           {mode === 'customer' && (
             <>
-              <div className="grid-3" style={{ marginBottom: 16 }}>
-                <div className="stat-box">
-                  <div className="stat-label">Toplam Yüklenen</div>
-                  <div className="stat-value">{summary?.total_loaded_qty ?? 0}</div>
-                </div>
-                <div className="stat-box">
-                  <div className="stat-label">Toplam Kullanılan</div>
-                  <div className="stat-value">{summary?.total_redeemed_qty ?? 0}</div>
-                </div>
-                <div className="stat-box">
-                  <div className="stat-label">Net Harcama</div>
-                  <div className="stat-value">{formatKurus(summary?.net_spent_kurus ?? 0)}</div>
-                </div>
+              <div className="tabs">
+                <button
+                  className={customerTab === 'rights' ? 'tab-active' : ''}
+                  onClick={() => setCustomerTab('rights')}
+                >
+                  Mevcut Haklarım
+                </button>
+                <button
+                  className={customerTab === 'history' ? 'tab-active' : ''}
+                  onClick={() => setCustomerTab('history')}
+                >
+                  Geçmiş & Harcama Raporu
+                </button>
               </div>
 
-              <div className="grid-2">
-                <section className="card">
-                  <div className="row-inline" style={{ justifyContent: 'space-between' }}>
-                    <h3>Hak Bakiyelerim</h3>
-                    <button className="btn-sm" onClick={loadCustomerSummary}>
-                      <RefreshCw size={14} /> Yenile
-                    </button>
-                  </div>
-                  {!summary || summary.balances.length === 0 ? (
-                    <p className="muted">Henüz tanımlı bir ürün hakkınız yok.</p>
-                  ) : (
+              {customerTab === 'rights' && (
+                <div className="grid-2">
+                  <section className="card">
+                    <div className="row-inline" style={{ justifyContent: 'space-between' }}>
+                      <h3>Mevcut Haklarım</h3>
+                      <button className="btn-sm" onClick={loadCustomerSummary}>
+                        <RefreshCw size={14} /> Yenile
+                      </button>
+                    </div>
+                    {!summary || summary.balances.length === 0 ? (
+                      <p className="muted">Henüz tanımlı bir ürün hakkınız yok.</p>
+                    ) : (
+                      <div className="table-wrap">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Dükkan</th>
+                              <th>Ürün</th>
+                              <th>Kalan</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {summary.balances.map((b) => (
+                              <tr key={b.id}>
+                                <td>{b.merchant_name}</td>
+                                <td>{b.product_name}</td>
+                                <td>
+                                  <strong>
+                                    {b.balance_qty} {b.unit}
+                                  </strong>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
+
+                  <section className="card">
+                    <h3>Ters Yönlü QR Onayla</h3>
+                    <form onSubmit={handleInspectQr}>
+                      <label htmlFor="qrPaste">Dükkanın Ürettiği QR Kodu</label>
+                      <textarea
+                        id="qrPaste"
+                        rows={3}
+                        placeholder="QHT1...."
+                        value={qrInput}
+                        onChange={(e) => setQrInput(e.target.value)}
+                      />
+                      <button type="submit" className="btn-primary btn-sm">
+                        <QrCode size={15} /> QR Kontrol Et
+                      </button>
+                    </form>
+                    {inspectedQr && (
+                      <div className="stat-box" style={{ marginTop: 12 }}>
+                        <p>
+                          <strong>{inspectedQr.merchant_name}</strong> — {inspectedQr.quantity} {inspectedQr.unit}{' '}
+                          {inspectedQr.product_name}
+                        </p>
+                        <p className="muted">
+                          Mevcut: {inspectedQr.current_balance_qty} → İşlem sonrası: {inspectedQr.balance_after_qty}
+                        </p>
+                        <button className="btn-primary" disabled={busy} onClick={handleConfirmQr}>
+                          <CheckCircle2 size={16} /> Onayla ve Düş
+                        </button>
+                      </div>
+                    )}
+                  </section>
+                </div>
+              )}
+
+              {customerTab === 'history' && (
+                <>
+                  <section className="card">
+                    <div className="row-inline" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
+                      <h3 style={{ margin: 0 }}>Tarih Aralığı & Rapor</h3>
+                      <div className="row-inline">
+                        <input
+                          type="date"
+                          value={custStartDate}
+                          onChange={(e) => setCustStartDate(e.target.value)}
+                          style={{ width: 'auto', marginBottom: 0 }}
+                        />
+                        <span>–</span>
+                        <input
+                          type="date"
+                          value={custEndDate}
+                          onChange={(e) => setCustEndDate(e.target.value)}
+                          style={{ width: 'auto', marginBottom: 0 }}
+                        />
+                        <button className="btn-sm" onClick={loadCustomerSummary}>
+                          <RefreshCw size={14} /> Getir
+                        </button>
+                        <button
+                          className="btn-primary btn-sm"
+                          disabled={busy}
+                          onClick={handleSendCustomerReportEmail}
+                        >
+                          <Mail size={14} /> E-postama Gönder
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid-3">
+                      <div className="stat-box">
+                        <div className="stat-label">Yüklenen</div>
+                        <div className="stat-value">
+                          {summary?.total_loaded_qty ?? 0} ({formatKurus(summary?.total_loaded_kurus ?? 0)})
+                        </div>
+                      </div>
+                      <div className="stat-box">
+                        <div className="stat-label">Kullanılan</div>
+                        <div className="stat-value">
+                          {summary?.total_redeemed_qty ?? 0} ({formatKurus(summary?.total_redeemed_kurus ?? 0)})
+                        </div>
+                      </div>
+                      <div className="stat-box">
+                        <div className="stat-label">Net Harcama</div>
+                        <div className="stat-value">{formatKurus(summary?.net_spent_kurus ?? 0)}</div>
+                      </div>
+                    </div>
+                  </section>
+
+                  {summary && summary.spending_by_item.length > 0 && (
+                    <section className="card">
+                      <h3>Ürün Bazlı Harcama Özeti</h3>
+                      <div className="table-wrap">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Dükkan</th>
+                              <th>Ürün</th>
+                              <th>Yüklenen</th>
+                              <th>Kullanılan</th>
+                              <th>İade</th>
+                              <th>Net Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {summary.spending_by_item.map((it) => (
+                              <tr key={`${it.merchant_name}-${it.product_name}`}>
+                                <td>{it.merchant_name}</td>
+                                <td>{it.product_name}</td>
+                                <td>
+                                  {it.loaded_qty} ({formatKurus(it.loaded_kurus)})
+                                </td>
+                                <td>
+                                  {it.redeemed_qty} ({formatKurus(it.redeemed_kurus)})
+                                </td>
+                                <td>{it.refunded_qty}</td>
+                                <td>
+                                  <strong>{formatKurus(it.net_spent_kurus)}</strong>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </section>
+                  )}
+
+                  <section className="card">
+                    <h3>Detaylı İşlem Geçmişim</h3>
                     <div className="table-wrap">
                       <table>
                         <thead>
                           <tr>
+                            <th>Tarih</th>
                             <th>Dükkan</th>
+                            <th>Tür</th>
                             <th>Ürün</th>
+                            <th>Adet</th>
+                            <th>Tutar</th>
                             <th>Kalan</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {summary.balances.map((b) => (
-                            <tr key={b.id}>
-                              <td>{b.merchant_name}</td>
-                              <td>{b.product_name}</td>
+                          {(summary?.history || []).map((e) => (
+                            <tr key={e.id}>
+                              <td>{new Date(e.created_at).toLocaleString('tr-TR')}</td>
+                              <td>{e.merchant_name}</td>
                               <td>
-                                <strong>
-                                  {b.balance_qty} {b.unit}
-                                </strong>
+                                <span className={`badge badge-${e.entry_type}`}>{e.entry_type}</span>
                               </td>
+                              <td>{e.product_name}</td>
+                              <td>{e.quantity_delta > 0 ? `+${e.quantity_delta}` : e.quantity_delta}</td>
+                              <td>{formatKurus(Math.abs(e.quantity_delta) * e.unit_price_kurus)}</td>
+                              <td>{e.balance_after}</td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </div>
-                  )}
-                </section>
-
-                <section className="card">
-                  <h3>Ters Yönlü QR Onayla</h3>
-                  <form onSubmit={handleInspectQr}>
-                    <label htmlFor="qrPaste">Dükkanın Ürettiği QR Kodu</label>
-                    <textarea
-                      id="qrPaste"
-                      rows={3}
-                      placeholder="QHT1...."
-                      value={qrInput}
-                      onChange={(e) => setQrInput(e.target.value)}
-                    />
-                    <button type="submit" className="btn-primary btn-sm">
-                      <QrCode size={15} /> QR Kontrol Et
-                    </button>
-                  </form>
-                  {inspectedQr && (
-                    <div className="stat-box" style={{ marginTop: 12 }}>
-                      <p>
-                        <strong>{inspectedQr.merchant_name}</strong> — {inspectedQr.quantity} {inspectedQr.unit}{' '}
-                        {inspectedQr.product_name}
-                      </p>
-                      <p className="muted">
-                        Mevcut: {inspectedQr.current_balance_qty} → İşlem sonrası: {inspectedQr.balance_after_qty}
-                      </p>
-                      <button className="btn-primary" disabled={busy} onClick={handleConfirmQr}>
-                        <CheckCircle2 size={16} /> Onayla ve Düş
-                      </button>
-                    </div>
-                  )}
-                </section>
-              </div>
-
-              <section className="card">
-                <h3>İşlem Geçmişim</h3>
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Tarih</th>
-                        <th>Dükkan</th>
-                        <th>Tür</th>
-                        <th>Ürün</th>
-                        <th>Adet</th>
-                        <th>Kalan</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(summary?.history || []).map((e) => (
-                        <tr key={e.id}>
-                          <td>{new Date(e.created_at).toLocaleString('tr-TR')}</td>
-                          <td>{e.merchant_name}</td>
-                          <td>
-                            <span className={`badge badge-${e.entry_type}`}>{e.entry_type}</span>
-                          </td>
-                          <td>{e.product_name}</td>
-                          <td>{e.quantity_delta > 0 ? `+${e.quantity_delta}` : e.quantity_delta}</td>
-                          <td>{e.balance_after}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
+                  </section>
+                </>
+              )}
             </>
           )}
 
@@ -935,7 +1086,7 @@ export default function App() {
                           className={merchantTab === 'audit' ? 'tab-active' : ''}
                           onClick={() => setMerchantTab('audit')}
                         >
-                          Günlük Log & İade
+                          Geçmiş & Gelir Raporu
                         </button>
                       </>
                     )}
@@ -1193,111 +1344,264 @@ export default function App() {
                   {merchantTab === 'audit' && (
                     <section className="card">
                       <div className="row-inline" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
-                        <h3 style={{ margin: 0 }}>Günlük Denetim Logu</h3>
+                        <h3 style={{ margin: 0 }}>Dükkan Geçmişi & Gelir Raporu</h3>
                         <div className="row-inline">
                           <input
                             type="date"
-                            value={auditDate}
-                            onChange={(e) => setAuditDate(e.target.value)}
+                            value={auditStartDate}
+                            onChange={(e) => setAuditStartDate(e.target.value)}
+                            style={{ width: 'auto', marginBottom: 0 }}
+                          />
+                          <span>–</span>
+                          <input
+                            type="date"
+                            value={auditEndDate}
+                            onChange={(e) => setAuditEndDate(e.target.value)}
                             style={{ width: 'auto', marginBottom: 0 }}
                           />
                           <button className="btn-sm" onClick={loadMerchantData}>
                             <RefreshCw size={14} /> Getir
                           </button>
+                          <button
+                            className="btn-primary btn-sm"
+                            disabled={busy}
+                            onClick={handleSendMerchantReportEmail}
+                          >
+                            <Mail size={14} /> E-postama Gönder
+                          </button>
                         </div>
                       </div>
 
-                      {audit && (
+                      {merchantReport && (
                         <div className="grid-3" style={{ marginBottom: 12 }}>
                           <div className="stat-box">
-                            <div className="stat-label">Yüklenen</div>
-                            <div className="stat-value">{audit.total_loaded_qty}</div>
+                            <div className="stat-label">Yüklenen Satış</div>
+                            <div className="stat-value">
+                              {formatKurus(merchantReport.total_loaded_kurus)}
+                            </div>
+                            <div className="muted">{merchantReport.total_loaded_qty} adet</div>
                           </div>
                           <div className="stat-box">
-                            <div className="stat-label">Düşülen</div>
-                            <div className="stat-value">{audit.total_redeemed_qty}</div>
+                            <div className="stat-label">Net Kullanılan</div>
+                            <div className="stat-value">
+                              {formatKurus(merchantReport.net_redeemed_kurus)}
+                            </div>
+                            <div className="muted">{merchantReport.total_redeemed_qty} adet</div>
                           </div>
                           <div className="stat-box">
                             <div className="stat-label">İade</div>
-                            <div className="stat-value">{audit.total_refunded_qty}</div>
+                            <div className="stat-value">
+                              {formatKurus(merchantReport.total_refunded_kurus)}
+                            </div>
+                            <div className="muted">{merchantReport.total_refunded_qty} adet</div>
                           </div>
                         </div>
                       )}
 
-                      {refundEntry && (
-                        <form onSubmit={handleRefund} className="stat-box" style={{ marginBottom: 12 }}>
-                          <strong>
-                            İade Ters Kaydı: {Math.abs(refundEntry.quantity_delta)} {refundEntry.unit}{' '}
-                            {refundEntry.product_name} ({refundEntry.customer_name})
-                          </strong>
-                          <label htmlFor="refReason">İade Nedeni (zorunlu)</label>
-                          <input
-                            id="refReason"
-                            required
-                            minLength={3}
-                            value={refundReason}
-                            onChange={(e) => setRefundReason(e.target.value)}
-                          />
-                          <div className="row-inline">
-                            <button type="submit" className="btn-danger btn-sm" disabled={busy}>
-                              İadeyi Kaydet
-                            </button>
-                            <button type="button" className="btn-sm" onClick={() => setRefundEntry(null)}>
-                              Vazgeç
-                            </button>
+                      <div className="tabs">
+                        <button
+                          className={merchantReportView === 'earnings' ? 'tab-active' : ''}
+                          onClick={() => setMerchantReportView('earnings')}
+                        >
+                          Kimden Ne Kadar Kazanıldı
+                        </button>
+                        <button
+                          className={merchantReportView === 'balances' ? 'tab-active' : ''}
+                          onClick={() => setMerchantReportView('balances')}
+                        >
+                          Kimin Ne Kadar Hakkı Kaldı
+                        </button>
+                        <button
+                          className={merchantReportView === 'entries' ? 'tab-active' : ''}
+                          onClick={() => setMerchantReportView('entries')}
+                        >
+                          Yetkili İşlem Logu & İade
+                        </button>
+                      </div>
+
+                      {merchantReportView === 'earnings' && merchantReport && (
+                        <>
+                          <div className="table-wrap" style={{ marginBottom: 16 }}>
+                            <table>
+                              <thead>
+                                <tr>
+                                  <th>Müşteri</th>
+                                  <th>Yüklenen (Kazanç)</th>
+                                  <th>Kullanılan</th>
+                                  <th>İade</th>
+                                  <th>Kalan Haklar</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {merchantReport.customer_earnings.map((c) => (
+                                  <tr key={c.customer_user_id}>
+                                    <td>
+                                      <strong>{c.customer_name}</strong>{' '}
+                                      <span className="muted">({c.customer_email})</span>
+                                    </td>
+                                    <td>
+                                      <strong>{formatKurus(c.loaded_kurus)}</strong> ({c.loaded_qty})
+                                    </td>
+                                    <td>
+                                      {formatKurus(c.net_redeemed_kurus)} ({c.redeemed_qty})
+                                    </td>
+                                    <td>{c.refunded_qty}</td>
+                                    <td>
+                                      {c.remaining_balances.length === 0
+                                        ? '0'
+                                        : c.remaining_balances
+                                            .map((rb) => `${rb.balance_qty} ${rb.unit} ${rb.product_name}`)
+                                            .join(', ')}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
                           </div>
-                        </form>
+
+                          <h4>Yetkili İşlem Özeti</h4>
+                          <div className="table-wrap">
+                            <table>
+                              <thead>
+                                <tr>
+                                  <th>Yetkili</th>
+                                  <th>Rol</th>
+                                  <th>Yükleme</th>
+                                  <th>QR Düşüm</th>
+                                  <th>İade</th>
+                                  <th>Toplam İşlem</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {merchantReport.actor_summary.map((a) => (
+                                  <tr key={`${a.actor_user_id}-${a.actor_role}`}>
+                                    <td>{a.actor_name}</td>
+                                    <td>{a.actor_role}</td>
+                                    <td>
+                                      {a.load_count} ({formatKurus(a.total_loaded_kurus)})
+                                    </td>
+                                    <td>
+                                      {a.redeem_count} ({formatKurus(a.total_redeemed_kurus)})
+                                    </td>
+                                    <td>{a.refund_count}</td>
+                                    <td>{a.total_actions}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </>
                       )}
 
-                      <div className="table-wrap">
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>Saat</th>
-                              <th>Tür</th>
-                              <th>Müşteri</th>
-                              <th>Ürün</th>
-                              <th>Adet</th>
-                              <th>İşlemi Yapan</th>
-                              <th>Rol / Cihaz</th>
-                              <th>İade</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {(audit?.entries || []).map((e) => (
-                              <tr key={e.id}>
-                                <td>{new Date(e.created_at).toLocaleTimeString('tr-TR')}</td>
-                                <td>
-                                  <span className={`badge badge-${e.entry_type}`}>{e.entry_type}</span>
-                                </td>
-                                <td>{e.customer_name}</td>
-                                <td>{e.product_name}</td>
-                                <td>{e.quantity_delta > 0 ? `+${e.quantity_delta}` : e.quantity_delta}</td>
-                                <td>{e.actor_name}</td>
-                                <td className="mono">
-                                  {e.actor_role} / {e.device_id || '-'}
-                                </td>
-                                <td>
-                                  {e.entry_type === 'REDEEM' && !e.refunded && (
-                                    <button
-                                      type="button"
-                                      className="btn-sm"
-                                      onClick={() => {
-                                        setRefundEntry(e);
-                                        setRefundReason('');
-                                      }}
-                                    >
-                                      İade Et
-                                    </button>
-                                  )}
-                                  {e.refunded && <span className="muted">İade edildi</span>}
-                                  {e.entry_type === 'REFUND' && <span className="muted">{e.reason}</span>}
-                                </td>
+                      {merchantReportView === 'balances' && merchantReport && (
+                        <div className="table-wrap">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>Müşteri</th>
+                                <th>Ürün</th>
+                                <th>Kalan Hak</th>
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                            </thead>
+                            <tbody>
+                              {merchantReport.remaining_entitlements.map((b) => (
+                                <tr key={b.id}>
+                                  <td>
+                                    {b.customer_name} <span className="muted">({b.customer_email})</span>
+                                  </td>
+                                  <td>{b.product_name}</td>
+                                  <td>
+                                    <strong>
+                                      {b.balance_qty} {b.unit}
+                                    </strong>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {merchantReportView === 'entries' && (
+                        <>
+                          {refundEntry && (
+                            <form onSubmit={handleRefund} className="stat-box" style={{ marginBottom: 12 }}>
+                              <strong>
+                                İade Ters Kaydı: {Math.abs(refundEntry.quantity_delta)} {refundEntry.unit}{' '}
+                                {refundEntry.product_name} ({refundEntry.customer_name})
+                              </strong>
+                              <label htmlFor="refReason">İade Nedeni (zorunlu)</label>
+                              <input
+                                id="refReason"
+                                required
+                                minLength={3}
+                                value={refundReason}
+                                onChange={(e) => setRefundReason(e.target.value)}
+                              />
+                              <div className="row-inline">
+                                <button type="submit" className="btn-danger btn-sm" disabled={busy}>
+                                  İadeyi Kaydet
+                                </button>
+                                <button type="button" className="btn-sm" onClick={() => setRefundEntry(null)}>
+                                  Vazgeç
+                                </button>
+                              </div>
+                            </form>
+                          )}
+
+                          <div className="table-wrap">
+                            <table>
+                              <thead>
+                                <tr>
+                                  <th>Tarih</th>
+                                  <th>Tür</th>
+                                  <th>Müşteri</th>
+                                  <th>Ürün</th>
+                                  <th>Adet</th>
+                                  <th>Tutar</th>
+                                  <th>İşlemi Yapan</th>
+                                  <th>Rol / Cihaz</th>
+                                  <th>İade</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {(merchantReport?.entries || []).map((e) => (
+                                  <tr key={e.id}>
+                                    <td>{new Date(e.created_at).toLocaleString('tr-TR')}</td>
+                                    <td>
+                                      <span className={`badge badge-${e.entry_type}`}>{e.entry_type}</span>
+                                    </td>
+                                    <td>{e.customer_name}</td>
+                                    <td>{e.product_name}</td>
+                                    <td>{e.quantity_delta > 0 ? `+${e.quantity_delta}` : e.quantity_delta}</td>
+                                    <td>{formatKurus(Math.abs(e.quantity_delta) * e.unit_price_kurus)}</td>
+                                    <td>{e.actor_name}</td>
+                                    <td className="mono">
+                                      {e.actor_role} / {e.device_id || '-'}
+                                    </td>
+                                    <td>
+                                      {e.entry_type === 'REDEEM' && !e.refunded && (
+                                        <button
+                                          type="button"
+                                          className="btn-sm"
+                                          onClick={() => {
+                                            setRefundEntry(e);
+                                            setRefundReason('');
+                                          }}
+                                        >
+                                          İade Et
+                                        </button>
+                                      )}
+                                      {e.refunded && <span className="muted">İade edildi</span>}
+                                      {e.entry_type === 'REFUND' && <span className="muted">{e.reason}</span>}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </>
+                      )}
                     </section>
                   )}
                 </>

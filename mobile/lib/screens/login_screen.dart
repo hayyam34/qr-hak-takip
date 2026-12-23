@@ -216,8 +216,13 @@ class _LoginScreenState extends State<LoginScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Icon(Icons.qr_code_2, size: 48, color: scheme.primary),
-                    const SizedBox(height: 8),
+                    Center(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(16),
+                        child: Image.asset('assets/images/cafe_logo.png', width: 72, height: 72),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
                     Text(
                       'Esnaf & Müşteri Hak Takibi',
                       textAlign: TextAlign.center,
