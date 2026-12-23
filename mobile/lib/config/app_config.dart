@@ -10,13 +10,36 @@ class AppConfig {
     return raw.trim().replaceAll(RegExp(r'/+$'), '');
   }
 
+  static String validateApiUrl(String raw) {
+    final clean = normalizeUrl(raw);
+    if (clean.isEmpty) {
+      throw const FormatException('API adresi boş olamaz.');
+    }
+    final uri = Uri.tryParse(clean);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      throw const FormatException('Geçerli bir URL girin (örn. https://api.alanadiniz.com).');
+    }
+    final isLocal = uri.host == 'localhost' || uri.host == '127.0.0.1' || uri.host == '::1';
+    if (uri.scheme == 'https' || (uri.scheme == 'http' && isLocal)) {
+      return clean;
+    }
+    throw const FormatException('Güvenlik için yalnızca HTTPS API adreslerine izin verilir.');
+  }
+
   static Future<String> loadApiUrl() async {
     final prefs = await SharedPreferences.getInstance();
-    return normalizeUrl(prefs.getString(_apiUrlKey) ?? defaultApiUrl);
+    final saved = normalizeUrl(prefs.getString(_apiUrlKey) ?? defaultApiUrl);
+    if (saved.isEmpty) return '';
+    try {
+      return validateApiUrl(saved);
+    } catch (_) {
+      await prefs.remove(_apiUrlKey);
+      return '';
+    }
   }
 
   static Future<String> saveApiUrl(String url) async {
-    final clean = normalizeUrl(url);
+    final clean = validateApiUrl(url);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_apiUrlKey, clean);
     return clean;

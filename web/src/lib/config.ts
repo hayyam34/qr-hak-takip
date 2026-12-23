@@ -7,19 +7,46 @@ export function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
 }
 
-export function getSavedApiUrl(): string {
-  const params = new URLSearchParams(window.location.search);
-  const queryApi = params.get('api');
-  if (queryApi) {
-    const clean = normalizeBaseUrl(queryApi);
-    localStorage.setItem(API_URL_KEY, clean);
+export function validateApiUrl(raw: string): string {
+  const clean = normalizeBaseUrl(raw);
+  if (!clean) {
+    throw new Error('API adresi boş olamaz.');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw new Error('Geçerli bir URL girin (örn. https://api.alanadiniz.com).');
+  }
+  const isLocal =
+    parsed.hostname === 'localhost' ||
+    parsed.hostname === '127.0.0.1' ||
+    parsed.hostname === '::1';
+  if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLocal)) {
     return clean;
   }
-  return normalizeBaseUrl(localStorage.getItem(API_URL_KEY) || '');
+  throw new Error('Güvenlik için yalnızca HTTPS API adreslerine izin verilir.');
+}
+
+export function getSavedApiUrl(): string {
+  // Note: `?api=` query parameter override was intentionally removed to prevent API hijacking links.
+  const raw = localStorage.getItem(API_URL_KEY) || '';
+  if (!raw) return '';
+  try {
+    return validateApiUrl(raw);
+  } catch {
+    localStorage.removeItem(API_URL_KEY);
+    return '';
+  }
 }
 
 export function saveApiUrl(url: string): string {
-  const clean = normalizeBaseUrl(url);
+  const clean = validateApiUrl(url);
+  const previous = normalizeBaseUrl(localStorage.getItem(API_URL_KEY) || '');
+  if (previous && previous !== clean) {
+    // Clear auth token when switching API hosts so JWTs never leak to another server
+    localStorage.removeItem(TOKEN_KEY);
+  }
   localStorage.setItem(API_URL_KEY, clean);
   return clean;
 }

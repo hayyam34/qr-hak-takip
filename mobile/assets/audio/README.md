@@ -1,6 +1,6 @@
 # Sesli Geri Bildirim Dosyaları
 
-Son üretim modu: `wav-placeholder (ModuleNotFoundError: No module named 'edge_tts')`
+Son üretim modu: `edge-tts`
 
 Uygulama öncelikle bu klasördeki yerel ses dosyalarını çalar:
 - `onaylandi.mp3` veya `onaylandi.wav` -> Kadın sesiyle **"Onaylandı"**

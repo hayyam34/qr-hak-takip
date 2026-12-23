@@ -4,9 +4,11 @@ from fastapi import APIRouter, Depends, Header, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.database import ensure_utc, get_db, utc_now
 from app.deps import api_error, get_current_user, require_merchant_role
 from app.models import MerchantMember, RedeemIntent, User
+from app.rate_limit import rate_limiter
 from app.schemas import (
     LedgerEntryResponse,
     QrConfirmRequest,
@@ -84,6 +86,14 @@ def inspect_qr(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if get_settings().rate_limit_enabled:
+        allowed, retry_after = rate_limiter.check(f"qr_inspect:{current_user.id}", limit=30, window_seconds=60)
+        if not allowed:
+            raise api_error(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "RATE_LIMITED",
+                f"Çok fazla QR kontrol isteği. {retry_after} saniye sonra tekrar deneyin.",
+            )
     return inspect_redeem_intent(db, customer=current_user, qr_token=payload.qr_token)
 
 
@@ -95,6 +105,14 @@ def confirm_qr(
     x_idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
 ):
+    if get_settings().rate_limit_enabled:
+        allowed, retry_after = rate_limiter.check(f"qr_confirm:{current_user.id}", limit=30, window_seconds=60)
+        if not allowed:
+            raise api_error(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "RATE_LIMITED",
+                f"Çok fazla QR onay isteği. {retry_after} saniye sonra tekrar deneyin.",
+            )
     idem_key = (payload.idempotency_key or x_idempotency_key or str(uuid.uuid4())).strip()
     entry = confirm_redeem_intent(
         db,

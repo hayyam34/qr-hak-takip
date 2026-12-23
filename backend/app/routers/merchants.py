@@ -125,6 +125,23 @@ def list_members(
     return [_to_member_response(mm, u) for mm, u in rows]
 
 
+def _ensure_another_active_owner(db: Session, merchant_id: uuid.UUID, excluding_member_id: uuid.UUID) -> None:
+    other_owner = db.execute(
+        select(MerchantMember.id).where(
+            MerchantMember.merchant_id == merchant_id,
+            MerchantMember.id != excluding_member_id,
+            MerchantMember.role == "OWNER",
+            MerchantMember.status == "ACTIVE",
+        )
+    ).first()
+    if other_owner is None:
+        raise api_error(
+            status.HTTP_400_BAD_REQUEST,
+            "LAST_OWNER_REQUIRED",
+            "Dükkanda en az bir aktif yönetici (OWNER) kalmalıdır.",
+        )
+
+
 @router.post("/{merchant_id}/members", response_model=MemberResponse, status_code=status.HTTP_201_CREATED)
 def upsert_member(
     merchant_id: uuid.UUID,
@@ -162,6 +179,10 @@ def upsert_member(
         )
         db.add(member)
     else:
+        if member.role == "OWNER" and member.status == "ACTIVE" and (
+            payload.role != "OWNER" or payload.status != "ACTIVE"
+        ):
+            _ensure_another_active_owner(db, merchant_id, member.id)
         member.role = payload.role
         member.status = payload.status
         member.device_id = clean_device_id
@@ -195,6 +216,13 @@ def update_member(
 
     if member.user_id == owner.user_id and payload.status in ("PASSIVE", "REVOKED"):
         raise api_error(status.HTTP_400_BAD_REQUEST, "CANNOT_REVOKE_SELF", "Kendi yönetici yetkinizi iptal edemezsiniz.")
+
+    next_role = payload.role if payload.role is not None else member.role
+    next_status = payload.status if payload.status is not None else member.status
+    if member.role == "OWNER" and member.status == "ACTIVE" and (
+        next_role != "OWNER" or next_status != "ACTIVE"
+    ):
+        _ensure_another_active_owner(db, merchant_id, member.id)
 
     if payload.role is not None:
         member.role = payload.role
@@ -251,28 +279,43 @@ def revoke_member(
 @router.get("/{merchant_id}/customers", response_model=list[CustomerLookupItem])
 def list_or_search_customers(
     merchant_id: uuid.UUID,
-    q: str | None = Query(default=None, description="Email or full name search"),
-    _actor: MerchantMember = Depends(require_merchant_role(["OWNER", "FULL_STAFF", "REDEEM_ONLY"])),
+    q: str | None = Query(default=None, description="Search merchant customers or exact email (OWNER/FULL_STAFF)"),
+    actor: MerchantMember = Depends(require_merchant_role(["OWNER", "FULL_STAFF", "REDEEM_ONLY"])),
     db: Session = Depends(get_db),
 ):
     merchant = db.get(Merchant, merchant_id)
     merchant_name = merchant.name if merchant else ""
 
+    customer_ids = db.execute(
+        select(CustomerEntitlement.customer_user_id)
+        .where(CustomerEntitlement.merchant_id == merchant_id)
+        .distinct()
+    ).scalars().all()
+
+    users_by_id: dict[uuid.UUID, User] = {}
     if q and q.strip():
-        needle = f"%{q.strip().lower()}%"
-        users = db.execute(
-            select(User)
-            .where(User.email_verified.is_(True))
-            .where((User.email.ilike(needle)) | (User.full_name.ilike(needle)))
-            .order_by(User.full_name.asc())
-            .limit(30)
-        ).scalars().all()
+        raw_q = q.strip().lower()
+        # Tenant-scoped search only within this merchant's existing customers
+        if customer_ids:
+            needle = f"%{raw_q}%"
+            existing_matches = db.execute(
+                select(User)
+                .where(User.id.in_(customer_ids), User.email_verified.is_(True))
+                .where((User.email.ilike(needle)) | (User.full_name.ilike(needle)))
+                .order_by(User.full_name.asc())
+                .limit(30)
+            ).scalars().all()
+            for u in existing_matches:
+                users_by_id[u.id] = u
+        # Allow exact email lookup for OWNER/FULL_STAFF so new customers can be loaded without wildcard scraping
+        if actor.role in ("OWNER", "FULL_STAFF") and "@" in raw_q and not raw_q.startswith("%") and "%" not in raw_q:
+            exact = db.execute(
+                select(User).where(User.email == raw_q, User.email_verified.is_(True))
+            ).scalar_one_or_none()
+            if exact is not None:
+                users_by_id[exact.id] = exact
+        users = sorted(users_by_id.values(), key=lambda u: u.full_name.lower())
     else:
-        customer_ids = db.execute(
-            select(CustomerEntitlement.customer_user_id)
-            .where(CustomerEntitlement.merchant_id == merchant_id)
-            .distinct()
-        ).scalars().all()
         if not customer_ids:
             return []
         users = db.execute(

@@ -1,3 +1,4 @@
+import hmac
 import secrets
 import uuid
 from datetime import timedelta
@@ -168,6 +169,13 @@ def load_entitlement(
     idempotency_key: str,
     note: str | None = None,
 ) -> LedgerEntry:
+    customer = _resolve_customer(db, customer_user_id, customer_email)
+    product = db.execute(
+        select(Product).where(Product.id == product_id, Product.merchant_id == merchant_id)
+    ).scalar_one_or_none()
+    if product is None or not product.is_active:
+        raise api_error(status.HTTP_404_NOT_FOUND, "PRODUCT_NOT_FOUND", "Aktif ürün bulunamadı.")
+
     existing = db.execute(
         select(LedgerEntry).where(
             LedgerEntry.merchant_id == merchant_id,
@@ -175,14 +183,18 @@ def load_entitlement(
         )
     ).scalar_one_or_none()
     if existing is not None:
+        if (
+            existing.entry_type != "LOAD"
+            or existing.customer_user_id != customer.id
+            or existing.product_id != product.id
+            or existing.quantity_delta != quantity
+        ):
+            raise api_error(
+                status.HTTP_409_CONFLICT,
+                "IDEMPOTENCY_CONFLICT",
+                "Bu idempotency_key farklı bir işlem için zaten kullanılmış.",
+            )
         return existing
-
-    customer = _resolve_customer(db, customer_user_id, customer_email)
-    product = db.execute(
-        select(Product).where(Product.id == product_id, Product.merchant_id == merchant_id)
-    ).scalar_one_or_none()
-    if product is None or not product.is_active:
-        raise api_error(status.HTTP_404_NOT_FOUND, "PRODUCT_NOT_FOUND", "Aktif ürün bulunamadı.")
 
     ent = _get_or_create_entitlement_for_update(db, merchant_id, customer.id, product.id)
     ent.balance_qty += quantity
@@ -288,11 +300,23 @@ def _validate_qr_payload(qr_token: str) -> tuple[uuid.UUID, str, dict]:
     return intent_id, sig, payload
 
 
-def inspect_redeem_intent(db: Session, *, customer: User, qr_token: str) -> QrInspectResponse:
-    intent_id, sig, _ = _validate_qr_payload(qr_token)
-    intent = db.get(RedeemIntent, intent_id)
-    if intent is None or intent.signature != sig:
+def _verify_intent_matches_payload(intent: RedeemIntent | None, sig: str, payload: dict) -> RedeemIntent:
+    if intent is None or not hmac.compare_digest(intent.signature, sig):
         raise api_error(status.HTTP_400_BAD_REQUEST, "INVALID_QR", "Karekod bulunamadı veya geçersiz.")
+    if (
+        str(intent.merchant_id) != payload.get("mid")
+        or str(intent.customer_user_id) != payload.get("cid")
+        or str(intent.product_id) != payload.get("pid")
+        or intent.quantity != payload.get("qty")
+        or intent.token_nonce != payload.get("n")
+    ):
+        raise api_error(status.HTTP_400_BAD_REQUEST, "INVALID_QR", "Karekod verileri doğrulanamadı.")
+    return intent
+
+
+def inspect_redeem_intent(db: Session, *, customer: User, qr_token: str) -> QrInspectResponse:
+    intent_id, sig, payload = _validate_qr_payload(qr_token)
+    intent = _verify_intent_matches_payload(db.get(RedeemIntent, intent_id), sig, payload)
 
     if intent.customer_user_id != customer.id:
         raise api_error(status.HTTP_403_FORBIDDEN, "QR_WRONG_CUSTOMER", "Bu karekod başka bir müşteri için oluşturulmuş.")
@@ -307,6 +331,17 @@ def inspect_redeem_intent(db: Session, *, customer: User, qr_token: str) -> QrIn
         intent.status = "EXPIRED"
         db.commit()
         raise api_error(status.HTTP_410_GONE, "QR_EXPIRED", "Karekodun süresi dolmuş.")
+
+    creator_member = db.execute(
+        select(MerchantMember).where(
+            MerchantMember.merchant_id == intent.merchant_id,
+            MerchantMember.user_id == intent.created_by_user_id,
+        )
+    ).scalar_one_or_none()
+    if creator_member is None or creator_member.status == "REVOKED":
+        raise api_error(status.HTTP_403_FORBIDDEN, "ISSUER_REVOKED", "Karekodu üreten çalışanın yetkisi iptal edilmiş.")
+    if creator_member.status != "ACTIVE":
+        raise api_error(status.HTTP_403_FORBIDDEN, "ISSUER_INACTIVE", "Karekodu üreten çalışan aktif değil.")
 
     merchant = db.get(Merchant, intent.merchant_id)
     product = db.get(Product, intent.product_id)
@@ -352,18 +387,20 @@ def confirm_redeem_intent(
     qr_token: str,
     idempotency_key: str,
 ) -> LedgerEntry:
-    intent_id, sig, _ = _validate_qr_payload(qr_token)
+    intent_id, sig, payload = _validate_qr_payload(qr_token)
 
-    intent = db.execute(
-        select(RedeemIntent).where(RedeemIntent.id == intent_id).with_for_update()
-    ).scalar_one_or_none()
-    if intent is None or intent.signature != sig:
-        raise api_error(status.HTTP_400_BAD_REQUEST, "INVALID_QR", "Karekod bulunamadı veya geçersiz.")
+    intent = _verify_intent_matches_payload(
+        db.execute(
+            select(RedeemIntent).where(RedeemIntent.id == intent_id).with_for_update()
+        ).scalar_one_or_none(),
+        sig,
+        payload,
+    )
 
     if intent.customer_user_id != customer.id:
         raise api_error(status.HTTP_403_FORBIDDEN, "QR_WRONG_CUSTOMER", "Bu karekod başka bir müşteri için oluşturulmuş.")
 
-    # Idempotency check BEFORE status rejection so safe retries succeed
+    # Idempotency check BEFORE status rejection so safe retries succeed, while blocking key reuse collisions
     existing = db.execute(
         select(LedgerEntry).where(
             LedgerEntry.merchant_id == intent.merchant_id,
@@ -371,6 +408,16 @@ def confirm_redeem_intent(
         )
     ).scalar_one_or_none()
     if existing is not None:
+        if (
+            existing.entry_type != "REDEEM"
+            or existing.customer_user_id != customer.id
+            or existing.intent_id != intent.id
+        ):
+            raise api_error(
+                status.HTTP_409_CONFLICT,
+                "IDEMPOTENCY_CONFLICT",
+                "Bu idempotency_key farklı bir işlem için zaten kullanılmış.",
+            )
         return existing
 
     now = utc_now()
@@ -388,7 +435,7 @@ def confirm_redeem_intent(
     if merchant is None or not merchant.is_active:
         raise api_error(status.HTTP_404_NOT_FOUND, "MERCHANT_NOT_FOUND", "Dükkan aktif değil.")
 
-    # Verify the staff member who issued the QR has not been revoked in the meantime
+    # Verify the staff member who issued the QR is still ACTIVE (neither REVOKED nor PASSIVE)
     creator_member = db.execute(
         select(MerchantMember).where(
             MerchantMember.merchant_id == intent.merchant_id,
@@ -399,6 +446,10 @@ def confirm_redeem_intent(
         intent.status = "CANCELLED"
         db.commit()
         raise api_error(status.HTTP_403_FORBIDDEN, "ISSUER_REVOKED", "Karekodu üreten çalışanın yetkisi iptal edilmiş.")
+    if creator_member.status != "ACTIVE":
+        intent.status = "CANCELLED"
+        db.commit()
+        raise api_error(status.HTTP_403_FORBIDDEN, "ISSUER_INACTIVE", "Karekodu üreten çalışan aktif değil.")
 
     product = db.get(Product, intent.product_id)
     if product is None:
@@ -468,6 +519,12 @@ def refund_ledger_entry(
         )
     ).scalar_one_or_none()
     if existing is not None:
+        if existing.entry_type != "REFUND" or existing.ref_entry_id != ref_entry_id:
+            raise api_error(
+                status.HTTP_409_CONFLICT,
+                "IDEMPOTENCY_CONFLICT",
+                "Bu idempotency_key farklı bir işlem için zaten kullanılmış.",
+            )
         return existing
 
     clean_reason = reason.strip()

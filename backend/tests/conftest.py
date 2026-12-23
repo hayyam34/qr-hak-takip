@@ -16,6 +16,7 @@ from app.config import get_settings  # noqa: E402
 from app.database import Base, get_db  # noqa: E402
 from app.email_service import email_service  # noqa: E402
 from app.main import app  # noqa: E402
+from app.rate_limit import otp_attempts, rate_limiter  # noqa: E402
 from app import models  # noqa: E401, E402
 
 get_settings.cache_clear()
@@ -47,6 +48,8 @@ def db_session_factory():
 @pytest.fixture()
 def client(db_session_factory):
     email_service.clear()
+    rate_limiter.reset()
+    otp_attempts.reset()
 
     def override_get_db():
         db = db_session_factory()

@@ -30,8 +30,11 @@ mobile/android/app/release/
 *.keystore
 *.jks
 
-# Backups & logs
+# Backups, builds & logs
 backups/
+dist/
+*.apk
+*.aab
 *.dump
 *.sql.gz
 *.log

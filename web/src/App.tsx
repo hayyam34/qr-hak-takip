@@ -259,8 +259,23 @@ export default function App() {
   }, [activeIntent?.id, activeIntent?.status, activeMerchantId, callApi, loadMerchantData]);
 
   async function handleSaveSettings() {
-    const saved = saveApiUrl(draftApiUrl);
-    setApiUrl(saved);
+    let saved: string;
+    try {
+      const prev = apiUrl;
+      saved = saveApiUrl(draftApiUrl);
+      if (prev && prev !== saved) {
+        setToken(null);
+        setUser(null);
+        setMemberships([]);
+        setActiveMerchantId('');
+        setSummary(null);
+      }
+      setApiUrl(saved);
+    } catch (err) {
+      setHealthText(`Hata: ${(err as Error).message}`);
+      setNotice({ kind: 'error', text: (err as Error).message });
+      return;
+    }
     setHealthText('Kontrol ediliyor...');
     try {
       const res = await pingHealth(saved);
@@ -268,6 +283,27 @@ export default function App() {
       setNotice({ kind: 'success', text: 'API adresi kaydedildi ve doğrulandı.' });
     } catch (err) {
       setHealthText(`Hata: ${(err as Error).message}`);
+    }
+  }
+
+  async function handleResendOtp() {
+    if (!email.trim()) {
+      setNotice({ kind: 'error', text: 'Lütfen önce e-posta adresinizi girin.' });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ message: string }>(
+        { baseUrl: apiUrl, deviceId },
+        '/api/v1/auth/resend-otp',
+        { method: 'POST', body: { email: email.trim() } },
+      );
+      setNotice({ kind: 'success', text: res.message });
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err as Error).message });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -677,6 +713,15 @@ export default function App() {
               />
               <button className="btn-primary" type="submit" disabled={busy} style={{ width: '100%' }}>
                 E-postayı Doğrula
+              </button>
+              <button
+                type="button"
+                className="btn-sm"
+                disabled={busy}
+                onClick={handleResendOtp}
+                style={{ width: '100%', marginTop: 8 }}
+              >
+                Kodu Tekrar Gönder
               </button>
             </form>
           )}

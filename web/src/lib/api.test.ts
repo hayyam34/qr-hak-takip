@@ -1,11 +1,34 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, apiRequest } from './api';
 import { playFeedback } from './audio';
-import { formatKurus, normalizeBaseUrl } from './config';
+import { formatKurus, getSavedApiUrl, getSavedToken, normalizeBaseUrl, saveApiUrl, saveToken, validateApiUrl } from './config';
 
 describe('web api & config helpers', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
   it('normalizes trailing slashes on API base URL', () => {
     expect(normalizeBaseUrl('https://api.example.com///')).toBe('https://api.example.com');
+  });
+
+  it('rejects non-HTTPS remote URLs and ignores ?api= query hijacking', () => {
+    expect(() => validateApiUrl('http://evil.example.com')).toThrow();
+    expect(() => validateApiUrl('javascript:alert(1)')).toThrow();
+    expect(validateApiUrl('http://localhost:8000')).toBe('http://localhost:8000');
+    expect(validateApiUrl('https://api.example.com/')).toBe('https://api.example.com');
+
+    window.history.replaceState({}, '', '/?api=https://attacker.example.com');
+    expect(getSavedApiUrl()).toBe('');
+  });
+
+  it('clears saved token when switching API URL hosts', () => {
+    saveApiUrl('https://api-one.example.com');
+    saveToken('secret-jwt');
+    expect(getSavedToken()).toBe('secret-jwt');
+
+    saveApiUrl('https://api-two.example.com');
+    expect(getSavedToken()).toBeNull();
   });
 
   it('formats kurus as TRY currency', () => {

@@ -63,15 +63,20 @@ class ApiClient {
     );
 
     late http.Response res;
+    const timeout = Duration(seconds: 20);
     switch (method.toUpperCase()) {
       case 'POST':
-        res = await _client.post(uri, headers: headers, body: body != null ? jsonEncode(body) : null);
+        res = await _client
+            .post(uri, headers: headers, body: body != null ? jsonEncode(body) : null)
+            .timeout(timeout);
         break;
       case 'PATCH':
-        res = await _client.patch(uri, headers: headers, body: body != null ? jsonEncode(body) : null);
+        res = await _client
+            .patch(uri, headers: headers, body: body != null ? jsonEncode(body) : null)
+            .timeout(timeout);
         break;
       default:
-        res = await _client.get(uri, headers: headers);
+        res = await _client.get(uri, headers: headers).timeout(timeout);
     }
 
     if (res.statusCode < 200 || res.statusCode >= 300) {

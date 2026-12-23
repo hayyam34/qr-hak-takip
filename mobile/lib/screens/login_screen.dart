@@ -51,13 +51,55 @@ class _LoginScreenState extends State<LoginScreen> {
       ),
     );
     if (saved != null) {
-      await widget.appState.setApiUrl(saved);
-      if (mounted) {
-        setState(() {
-          _message = 'API adresi kaydedildi.';
-          _isError = false;
-        });
+      try {
+        await widget.appState.setApiUrl(saved);
+        if (mounted) {
+          setState(() {
+            _message = 'API adresi kaydedildi.';
+            _isError = false;
+          });
+        }
+      } catch (e) {
+        if (mounted) {
+          setState(() {
+            _message = e.toString();
+            _isError = true;
+          });
+        }
       }
+    }
+  }
+
+  Future<void> _resendOtp() async {
+    final mail = _emailCtrl.text.trim();
+    if (mail.isEmpty) {
+      setState(() {
+        _message = 'Lütfen önce e-posta adresinizi girin.';
+        _isError = true;
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      final res = await widget.appState.api.request(
+        '/api/v1/auth/resend-otp',
+        method: 'POST',
+        body: {'email': mail},
+      ) as Map<String, dynamic>;
+      setState(() {
+        _message = res['message']?.toString() ?? 'Yeni doğrulama kodu gönderildi.';
+        _isError = false;
+      });
+    } catch (e) {
+      setState(() {
+        _message = e.toString();
+        _isError = true;
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -236,7 +278,15 @@ class _LoginScreenState extends State<LoginScreen> {
                         keyboardType: TextInputType.number,
                         decoration: const InputDecoration(labelText: '6 Haneli Doğrulama Kodu'),
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 6),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: _busy ? null : _resendOtp,
+                          child: const Text('Kodu Tekrar Gönder'),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
                     ],
                     FilledButton(
                       onPressed: _busy

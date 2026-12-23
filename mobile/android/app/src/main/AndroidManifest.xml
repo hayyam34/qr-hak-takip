@@ -5,6 +5,8 @@
 
     <application
         android:label="QR Hak Takip"
+        android:usesCleartextTraffic="false"
+        android:allowBackup="false"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

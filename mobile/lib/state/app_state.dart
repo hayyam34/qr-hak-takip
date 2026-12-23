@@ -89,7 +89,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setApiUrl(String raw) async {
-    _apiUrl = await AppConfig.saveApiUrl(raw);
+    final next = await AppConfig.saveApiUrl(raw);
+    if (_apiUrl.isNotEmpty && _apiUrl != next) {
+      await logout();
+    }
+    _apiUrl = next;
     notifyListeners();
   }
 

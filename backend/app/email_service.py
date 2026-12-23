@@ -16,6 +16,10 @@ class SentEmail:
     otp_code: str | None = None
 
 
+def _clean_header(value: str) -> str:
+    return value.replace("\r", " ").replace("\n", " ").strip()
+
+
 class EmailService:
     def __init__(self) -> None:
         self.sent_messages: list[SentEmail] = []
@@ -25,19 +29,22 @@ class EmailService:
 
     def send_otp(self, to_email: str, full_name: str, otp_code: str, expire_minutes: int) -> None:
         settings = get_settings()
-        subject = "QR Hak Takip - E-posta Doğrulama Kodu"
+        safe_to = _clean_header(to_email)
+        safe_name = _clean_header(full_name)
+        safe_from = _clean_header(settings.smtp_from)
+        subject = _clean_header("QR Hak Takip - E-posta Doğrulama Kodu")
         body = (
-            f"Merhaba {full_name},\n\n"
+            f"Merhaba {safe_name},\n\n"
             f"E-posta doğrulama kodunuz: {otp_code}\n"
             f"Bu kod {expire_minutes} dakika boyunca geçerlidir.\n\n"
             "Eğer bu işlemi siz yapmadıysanız bu e-postayı yok sayabilirsiniz."
         )
-        record = SentEmail(to=to_email, subject=subject, body=body, otp_code=otp_code)
+        record = SentEmail(to=safe_to, subject=subject, body=body, otp_code=otp_code)
 
         if settings.smtp_mode.lower() != "smtp":
             self.sent_messages.append(record)
-            print(f"[EMAIL-CONSOLE] to={to_email} otp={otp_code}", flush=True)
-            logger.info("[EMAIL-CONSOLE] OTP email queued for %s (mode=%s)", to_email, settings.smtp_mode)
+            print(f"[EMAIL-CONSOLE] to={safe_to} otp={otp_code}", flush=True)
+            logger.info("[EMAIL-CONSOLE] OTP email queued for %s (mode=%s)", safe_to, settings.smtp_mode)
             return
 
         if not settings.smtp_host:
@@ -45,16 +52,22 @@ class EmailService:
 
         msg = EmailMessage()
         msg["Subject"] = subject
-        msg["From"] = settings.smtp_from
-        msg["To"] = to_email
+        msg["From"] = safe_from
+        msg["To"] = safe_to
         msg.set_content(body)
 
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
-            if settings.smtp_use_tls:
-                server.starttls()
-            if settings.smtp_user:
-                server.login(settings.smtp_user, settings.smtp_password)
-            server.send_message(msg)
+        if settings.smtp_use_ssl:
+            with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+                if settings.smtp_user:
+                    server.login(settings.smtp_user, settings.smtp_password)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+                if settings.smtp_use_tls:
+                    server.starttls()
+                if settings.smtp_user:
+                    server.login(settings.smtp_user, settings.smtp_password)
+                server.send_message(msg)
         self.sent_messages.append(record)
 
 

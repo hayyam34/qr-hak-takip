@@ -398,3 +398,165 @@ def test_postgresql_for_update_locking_compiled():
     intent_stmt = select(RedeemIntent).with_for_update()
     intent_sql = str(intent_stmt.compile(dialect=postgresql.dialect()))
     assert "FOR UPDATE" in intent_sql
+
+
+def test_security_headers_and_health_hides_internal_mode(client):
+    res = client.get("/health")
+    assert res.status_code == 200
+    assert "smtp_mode" not in res.json()
+    assert res.headers.get("x-content-type-options") == "nosniff"
+    assert res.headers.get("x-frame-options") == "DENY"
+    assert res.headers.get("referrer-policy") == "no-referrer"
+
+    api_res = client.get("/api/v1/auth/me")
+    assert api_res.status_code == 401
+    assert api_res.headers.get("cache-control") == "no-store"
+
+
+def test_security_otp_lockout_and_no_enumeration(client):
+    # Non-existent user returns generic INVALID_OTP (no user enumeration)
+    no_user = client.post(
+        "/api/v1/auth/verify-email",
+        json={"email": "hayalet@example.com", "otp_code": "123456"},
+    )
+    assert no_user.status_code == 400
+    assert no_user.json()["detail"]["code"] == "INVALID_OTP"
+
+    # Register real user and brute-force 5 wrong OTP attempts
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "brute@example.com", "full_name": "Brute Test", "password": "GucluParola123!"},
+    )
+    assert reg.status_code == 201
+    real_otp = next(m for m in reversed(email_service.sent_messages) if m.to == "brute@example.com").otp_code
+    wrong_otp = "000000" if real_otp != "000000" else "999999"
+
+    for _ in range(4):
+        r = client.post("/api/v1/auth/verify-email", json={"email": "brute@example.com", "otp_code": wrong_otp})
+        assert r.status_code == 400
+        assert r.json()["detail"]["code"] == "INVALID_OTP"
+
+    fifth = client.post("/api/v1/auth/verify-email", json={"email": "brute@example.com", "otp_code": wrong_otp})
+    assert fifth.status_code == 429
+    assert fifth.json()["detail"]["code"] == "OTP_LOCKED"
+
+    # Even the real OTP is now invalidated (cleared from DB)
+    after = client.post("/api/v1/auth/verify-email", json={"email": "brute@example.com", "otp_code": real_otp})
+    assert after.status_code == 410
+
+
+def test_security_tenant_isolation_idempotency_conflict_passive_issuer_and_last_owner(client):
+    owner_a_tok, owner_a = _register_verify_login(client, "ownera@example.com", "Owner A")
+    owner_b_tok, _owner_b = _register_verify_login(client, "ownerb@example.com", "Owner B")
+    staff_tok, staff_a = _register_verify_login(client, "staffa@example.com", "Staff A")
+    cust_tok, cust_a = _register_verify_login(client, "custa@example.com", "Cust A")
+
+    # Merchant A & B
+    ma = client.post("/api/v1/merchants", json={"name": "Dükkan A"}, headers=_auth_headers(owner_a_tok)).json()["id"]
+    mb = client.post("/api/v1/merchants", json={"name": "Dükkan B"}, headers=_auth_headers(owner_b_tok)).json()["id"]
+    pa = client.post(
+        f"/api/v1/merchants/{ma}/products",
+        json={"name": "Ekmek", "unit": "adet", "unit_price_kurus": 1500},
+        headers=_auth_headers(owner_a_tok),
+    ).json()["id"]
+
+    # Last active OWNER cannot demote self via upsert_member
+    demote_self = client.post(
+        f"/api/v1/merchants/{ma}/members",
+        json={"email": owner_a["email"], "role": "REDEEM_ONLY", "status": "ACTIVE"},
+        headers=_auth_headers(owner_a_tok),
+    )
+    assert demote_self.status_code == 400
+    assert demote_self.json()["detail"]["code"] == "LAST_OWNER_REQUIRED"
+
+    # Load entitlement for Cust A in Merchant A
+    load_ok = client.post(
+        f"/api/v1/merchants/{ma}/entitlements/load",
+        json={"customer_email": cust_a["email"], "product_id": pa, "quantity": 5},
+        headers=_auth_headers(owner_a_tok, idempotency_key="shared-idem-key"),
+    )
+    assert load_ok.status_code == 201
+
+    # Reusing same idempotency_key with different quantity MUST return 409 IDEMPOTENCY_CONFLICT
+    load_conflict = client.post(
+        f"/api/v1/merchants/{ma}/entitlements/load",
+        json={"customer_email": cust_a["email"], "product_id": pa, "quantity": 9},
+        headers=_auth_headers(owner_a_tok, idempotency_key="shared-idem-key"),
+    )
+    assert load_conflict.status_code == 409
+    assert load_conflict.json()["detail"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+    # Cross-merchant wildcard search MUST NOT leak Cust A to Merchant B
+    scrape = client.get(f"/api/v1/merchants/{mb}/customers?q=@", headers=_auth_headers(owner_b_tok))
+    assert scrape.status_code == 200
+    assert scrape.json() == []
+
+    # Exact email lookup works for OWNER/FULL_STAFF in Merchant B so first-time loading still works
+    exact = client.get(
+        f"/api/v1/merchants/{mb}/customers?q={cust_a['email']}",
+        headers=_auth_headers(owner_b_tok),
+    )
+    assert exact.status_code == 200
+    assert len(exact.json()) == 1
+
+    # Add REDEEM_ONLY staff to Merchant A, verify exact-email cross-tenant lookup is blocked for REDEEM_ONLY
+    staff_member_id = client.post(
+        f"/api/v1/merchants/{ma}/members",
+        json={"email": staff_a["email"], "role": "REDEEM_ONLY", "status": "ACTIVE"},
+        headers=_auth_headers(owner_a_tok),
+    ).json()["id"]
+
+    # Generate QR by staff A, then set staff A to PASSIVE -> QR must be rejected
+    qr_tok = client.post(
+        f"/api/v1/merchants/{ma}/redeem-intents",
+        json={"customer_user_id": cust_a["id"], "product_id": pa, "quantity": 1},
+        headers=_auth_headers(staff_tok),
+    ).json()["qr_token"]
+
+    redeem_only_lookup = client.get(
+        f"/api/v1/merchants/{ma}/customers?q=ownerb@example.com",
+        headers=_auth_headers(staff_tok),
+    )
+    assert redeem_only_lookup.status_code == 200
+    assert redeem_only_lookup.json() == []
+
+    client.patch(
+        f"/api/v1/merchants/{ma}/members/{staff_member_id}",
+        json={"status": "PASSIVE"},
+        headers=_auth_headers(owner_a_tok),
+    )
+    passive_inspect = client.post("/api/v1/qr/inspect", json={"qr_token": qr_tok}, headers=_auth_headers(cust_tok))
+    assert passive_inspect.status_code == 403
+    assert passive_inspect.json()["detail"]["code"] == "ISSUER_INACTIVE"
+
+    passive_confirm = client.post("/api/v1/qr/confirm", json={"qr_token": qr_tok}, headers=_auth_headers(cust_tok))
+    assert passive_confirm.status_code == 403
+    assert passive_confirm.json()["detail"]["code"] == "ISSUER_INACTIVE"
+
+
+def test_production_secret_validation():
+    import pytest
+    from app.config import Settings
+
+    bad = Settings(
+        database_url="postgresql+psycopg://u:p@db:5432/app",
+        jwt_secret="CHANGE_ME_AT_LEAST_32_CHARS_RANDOM_SECRET",
+        qr_signing_secret="another-secret-value-at-least-32-characters",
+    )
+    with pytest.raises(RuntimeError):
+        bad.validate_production_secrets()
+
+    same = Settings(
+        database_url="postgresql+psycopg://u:p@db:5432/app",
+        jwt_secret="a" * 40,
+        qr_signing_secret="a" * 40,
+    )
+    with pytest.raises(RuntimeError):
+        same.validate_production_secrets()
+
+    good = Settings(
+        database_url="postgresql+psycopg://u:p@db:5432/app",
+        jwt_secret="a" * 40,
+        qr_signing_secret="b" * 40,
+    )
+    good.validate_production_secrets()
